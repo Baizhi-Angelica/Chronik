@@ -1,0 +1,106 @@
+name: Build unsigned IPA
+
+# 在 macOS 26 runner 上编译 Chronik iPad/iOS App，产出未签名 IPA；Windows 用 Sideloadly 重签安装。
+on:
+  push:
+    branches: [ main ]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          sw_vers
+          xcodebuild -showsdks | tail -15
+
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Generate Xcode project
+        run: |
+          set -euo pipefail
+          xcodegen generate
+          xcodebuild -list -project Chronik.xcodeproj
+
+      - name: Build (unsigned Release)
+        run: |
+          set +e
+          set -o pipefail
+          xcodebuild \
+            -project Chronik.xcodeproj \
+            -scheme Chronik \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee /tmp/build.log
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            echo "=============== BUILD FAILED SUMMARY ==============="
+            grep -n -E "error:|error;|fatal error|The following build commands failed" /tmp/build.log | head -120 || true
+            echo "=============== END SUMMARY ==============="
+            exit "$status"
+          fi
+          echo "BUILD OK"
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP="build/Build/Products/Release-iphoneos/Chronik.app"
+          test -d "$APP"
+          test -f "$APP/Chronik"
+          test -f "$APP/Info.plist"
+
+          rm -rf Payload Chronik-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry Chronik-unsigned.ipa Payload
+          ls -lh Chronik-unsigned.ipa
+          du -sh Payload/Chronik.app
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Chronik-unsigned-ipa
+          path: Chronik-unsigned.ipa
+          retention-days: 30
+
+      - name: Publish to Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Chronik build-${{ github.run_number }}
+          files: Chronik-unsigned.ipa
+          body: |
+            自动构建的**未签名** iPadOS / iOS IPA。
+            在 Windows / macOS 上使用 **Sideloadly** 登录 Apple ID 重签安装即可。
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: /tmp/build.log
+          retention-days: 7

@@ -234,7 +234,7 @@ struct ComposerView: View {
                         Text("保留 HEIC 原图（HDR）")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(SwissPalette.ink)
-                        Text("关闭则自动压为长边 3200px WebP（保持 ≥ 2 MB 画质底线，≤ 2 MB 保留原图）")
+                        Text("关闭则按原尺寸转为 WebP（不缩放分辨率，保持 ≥ 2 MB 画质底线，≤ 2 MB 保留原图）")
                             .font(.system(size: 11))
                             .foregroundStyle(SwissPalette.inkSoft)
                     }

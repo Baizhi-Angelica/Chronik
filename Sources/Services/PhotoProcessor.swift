@@ -23,15 +23,14 @@ enum PhotoProcessorError: LocalizedError {
     }
 }
 
-/// Photo pipeline that mirrors the site's `scripts/optimize-images.mjs`:
+/// Photo pipeline with full-resolution WebP compression and a 2 MB quality floor:
 /// - HEIC/HEIF (when "保留 HEIC 原图" is on) is published unchanged to keep the HDR gain map.
 /// - Web photos at or below 2 MB are kept as the original file.
-/// - Larger photos are re-encoded to WebP, trying 3200px q88 → full size q88 → q95 → q100,
-///   and the first result that is still ≥ 2 MB wins (the 2 MB floor protects image quality).
-/// - If WebP would fall below 2 MB even at q100, the original is kept unchanged.
+/// - Larger photos are re-encoded to WebP at original pixel dimensions (never resized),
+///   stepping quality `88 → 95 → 100` until the result is ≥ 2 MB and smaller than the original.
+/// - If WebP would fall below 2 MB even at q100 (or exceed the original size), the original is kept unchanged.
 enum PhotoProcessor {
-    static let maxLongEdge: Int = 3200
-    static let webPQuality: Float = 88
+    static let webPQualities: [Float] = [88, 95, 100]
     static let minWebBytes: Int = 2 * 1024 * 1024
     static let fallbackJPEGQuality: CGFloat = 0.92
     static let maxRecommendedBytes: Int = 25 * 1024 * 1024
@@ -169,7 +168,7 @@ enum PhotoProcessor {
         if !isHEICSource, let ext = webExtension(for: source) {
             baseline = EncodedPhoto(data: rawData, ext: ext, width: dims.width, height: dims.height)
         } else {
-            let image = try orientedImage(from: source, maxLongEdge: nil, dims: dims)
+            let image = try fullResolutionOrientedImage(from: source, dims: dims)
             fullImage = image
             baseline = EncodedPhoto(
                 data: try encodeJPEG(image, quality: fallbackJPEGQuality),
@@ -179,37 +178,22 @@ enum PhotoProcessor {
             )
         }
 
-        // Rule: ≤ 2 MB keeps the original; existing WebP files are never re-encoded (site only converts JPG/PNG).
+        // Rule: ≤ 2 MB keeps the original; existing WebP files are never re-encoded.
         if baseline.data.count <= minWebBytes || baseline.ext == "webp" {
             return baseline
         }
 
-        let currentMax = max(dims.width, dims.height)
-        var attempts: [(longEdge: Int?, quality: Float)] = []
-        if currentMax == 0 || currentMax > maxLongEdge {
-            attempts.append((maxLongEdge, webPQuality))
+        // Always keep original pixel dimensions (no downscaling); only step WebP quality.
+        let image: CGImage
+        if let existing = fullImage {
+            image = existing
+        } else {
+            image = try fullResolutionOrientedImage(from: source, dims: dims)
         }
-        attempts.append((nil, webPQuality))
-        attempts.append((nil, 95))
-        attempts.append((nil, 100))
 
-        var resizedImage: CGImage?
-        for attempt in attempts {
-            let image: CGImage
-            if let edge = attempt.longEdge {
-                if resizedImage == nil {
-                    resizedImage = try orientedImage(from: source, maxLongEdge: edge, dims: dims)
-                }
-                image = resizedImage!
-            } else {
-                if fullImage == nil {
-                    fullImage = try orientedImage(from: source, maxLongEdge: nil, dims: dims)
-                }
-                image = fullImage!
-            }
-
+        for quality in webPQualities {
             let webp = try autoreleasepool {
-                try WebPEncoder.encode(image, quality: attempt.quality)
+                try WebPEncoder.encode(image, quality: quality)
             }
             if webp.count >= minWebBytes && webp.count < baseline.data.count {
                 return EncodedPhoto(data: webp, ext: "webp", width: image.width, height: image.height)
@@ -260,26 +244,24 @@ enum PhotoProcessor {
         return (rawW, rawH)
     }
 
-    /// Decodes the image with EXIF orientation baked in, optionally capped to `maxLongEdge` (never upscaled).
-    private static func orientedImage(
+    /// Decodes the image at its exact original pixel dimensions with EXIF orientation baked in.
+    private static func fullResolutionOrientedImage(
         from source: CGImageSource,
-        maxLongEdge: Int?,
         dims: (width: Int, height: Int)
     ) throws -> CGImage {
         let currentMax = max(dims.width, dims.height)
-        var targetMax = currentMax > 0 ? currentMax : 8192
-        if let maxLongEdge {
-            targetMax = min(targetMax, maxLongEdge)
+        if currentMax > 0 {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: currentMax
+            ]
+            if let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return cgImage
+            }
         }
-
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: targetMax
-        ]
-
-        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw PhotoProcessorError.unreadableImage
         }
         return cgImage

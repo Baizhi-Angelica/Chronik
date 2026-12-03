@@ -87,6 +87,10 @@ struct RepoConfig: Codable, Equatable {
     var repoDisplayName: String {
         "\(owner)/\(repo)"
     }
+
+    var snapshotKey: String {
+        "\(owner)/\(repo)@\(branch)"
+    }
 }
 
 struct JournalImageRef: Identifiable, Equatable, Codable, Hashable {

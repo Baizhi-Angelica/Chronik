@@ -201,14 +201,13 @@ private struct ArchiveRowView: View {
 
             // Column 2: Thumbnail (if present)
             if let firstImage = post.images.first,
-               let url = URL(string: firstImage.url, relativeTo: siteURL) {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                    default:
-                        Rectangle().fill(SwissPalette.paperRaised)
-                    }
+               let url = URL(string: firstImage.url, relativeTo: siteURL)?.absoluteURL {
+                CachedRemoteImage(
+                    url: url,
+                    maxPixelSize: ImageRenditions.archiveThumbnail,
+                    contentMode: .fill
+                ) { _ in
+                    Rectangle().fill(SwissPalette.paperRaised)
                 }
                 .frame(width: 74, height: 54)
                 .clipped()

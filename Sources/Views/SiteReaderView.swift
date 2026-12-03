@@ -25,19 +25,49 @@ final class SiteWebController: ObservableObject {
     }
 
     func syncTheme(_ mode: AppThemeMode, systemScheme: ColorScheme) {
-        let resolved: String
+        guard let webView else { return }
         switch mode {
-        case .light: resolved = "light"
-        case .dark: resolved = "dark"
-        case .system: resolved = (systemScheme == .dark) ? "dark" : "light"
+        case .light: webView.overrideUserInterfaceStyle = .light
+        case .dark: webView.overrideUserInterfaceStyle = .dark
+        case .system: webView.overrideUserInterfaceStyle = .unspecified
         }
-        let js = """
-        try {
-          localStorage.setItem('journal-theme', '\(resolved)');
-          document.documentElement.dataset.theme = '\(resolved)';
-        } catch (e) {}
-        """
-        webView?.evaluateJavaScript(js, completionHandler: nil)
+
+        let js = Self.themeScript(mode: mode, systemScheme: systemScheme)
+        // Update user script so subsequent page navigations apply the theme before first paint.
+        let controller = webView.configuration.userContentController
+        controller.removeAllUserScripts()
+        controller.addUserScript(WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+
+        // Immediately toggle CSS custom properties on the live document without reloading.
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    static func themeScript(mode: AppThemeMode, systemScheme: ColorScheme) -> String {
+        switch mode {
+        case .light:
+            return """
+            try {
+              localStorage.setItem('journal-theme', 'light');
+              document.documentElement.dataset.theme = 'light';
+            } catch (e) {}
+            """
+        case .dark:
+            return """
+            try {
+              localStorage.setItem('journal-theme', 'dark');
+              document.documentElement.dataset.theme = 'dark';
+            } catch (e) {}
+            """
+        case .system:
+            let fallback = (systemScheme == .dark) ? "dark" : "light"
+            return """
+            try {
+              localStorage.removeItem('journal-theme');
+              var pref = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+              document.documentElement.dataset.theme = pref || '\(fallback)';
+            } catch (e) {}
+            """
+        }
     }
 }
 
@@ -125,7 +155,6 @@ struct SiteReaderView: View {
         }
         .background(SwissPalette.paper)
         .onChange(of: store.webReloadToken) { _, _ in
-            controller.syncTheme(store.themeMode, systemScheme: systemScheme)
             controller.reload()
         }
         .onChange(of: store.webHomeToken) { _, _ in
@@ -135,7 +164,9 @@ struct SiteReaderView: View {
             controller.syncTheme(newMode, systemScheme: systemScheme)
         }
         .onChange(of: systemScheme) { _, newScheme in
-            controller.syncTheme(store.themeMode, systemScheme: newScheme)
+            if store.themeMode == .system {
+                controller.syncTheme(.system, systemScheme: newScheme)
+            }
         }
     }
 
@@ -171,8 +202,17 @@ private struct JournalWebViewRepresentable: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        let initialScript = SiteWebController.themeScript(mode: themeMode, systemScheme: systemScheme)
+        config.userContentController.addUserScript(
+            WKUserScript(source: initialScript, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        )
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        switch themeMode {
+        case .light: webView.overrideUserInterfaceStyle = .light
+        case .dark: webView.overrideUserInterfaceStyle = .dark
+        case .system: webView.overrideUserInterfaceStyle = .unspecified
+        }
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.isOpaque = false
@@ -187,7 +227,7 @@ private struct JournalWebViewRepresentable: UIViewRepresentable {
         context.coordinator.bind(webView: webView)
         controller.webView = webView
 
-        let req = URLRequest(url: initialURL, cachePolicy: .reloadIgnoringLocalCacheData)
+        let req = URLRequest(url: initialURL, cachePolicy: .useProtocolCachePolicy)
         webView.load(req)
         return webView
     }

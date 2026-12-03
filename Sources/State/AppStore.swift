@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import PhotosUI
 import SwiftUI
+import WebKit
 
 @MainActor
 final class AppStore: ObservableObject {
@@ -9,8 +10,9 @@ final class AppStore: ObservableObject {
     @Published var selectedTab: AppTab = .read
     @Published var themeMode: AppThemeMode = .system {
         didSet {
+            guard themeMode != oldValue else { return }
+            // Theme is pushed into the page via JS (data-theme), so no WebView reload is needed.
             UserDefaults.standard.set(themeMode.rawValue, forKey: Self.themeKey)
-            webReloadToken = UUID()
         }
     }
     @Published var showSettingsSheet: Bool = false
@@ -30,10 +32,22 @@ final class AppStore: ObservableObject {
     @Published var authError: String?
 
     // MARK: - Archive Index
-    @Published var yearDocuments: [Int: YearDocument] = [:]
+    @Published var yearDocuments: [Int: YearDocument] = [:] {
+        didSet {
+            allPosts = yearDocuments.values
+                .flatMap { $0.posts }
+                .sorted { $0.isoDate > $1.isoDate }
+        }
+    }
+    /// Cached, date-sorted posts (recomputed only when `yearDocuments` changes).
+    @Published private(set) var allPosts: [JournalPostEntry] = []
     @Published var availableYears: [Int] = []
     @Published var isLoadingArchive: Bool = false
     @Published var archiveError: String?
+
+    // MARK: - Cache
+    @Published var cacheUsageBytes: Int64 = 0
+    @Published var isClearingCache: Bool = false
 
     // MARK: - Composer State
     @Published var composerDate: Date = Date() { didSet { scheduleDraftSave() } }
@@ -53,10 +67,12 @@ final class AppStore: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var draftSaveTask: Task<Void, Never>?
+    private var prefetchTask: Task<Void, Never>?
     private var suppressDraftSave: Bool = false
 
     private static let configKey = "chronik_repo_config_v1"
     private static let themeKey = "chronik_theme_mode_v1"
+    private static let archivePrefetchLimit = 60
 
     init() {
         if let rawTheme = UserDefaults.standard.string(forKey: Self.themeKey),
@@ -70,6 +86,7 @@ final class AppStore: ObservableObject {
 
         self.hasToken = KeychainStore.loadToken() != nil
         restoreDraftIfPresent()
+        restoreArchiveSnapshot()
 
         Task {
             await verifyStoredTokenIfNeeded()
@@ -81,12 +98,6 @@ final class AppStore: ObservableObject {
 
     var composerISODate: String {
         JournalMarkdown.dateString(from: composerDate)
-    }
-
-    var allPosts: [JournalPostEntry] {
-        yearDocuments.values
-            .flatMap { $0.posts }
-            .sorted { $0.isoDate > $1.isoDate }
     }
 
     var allExistingDates: Set<String> {
@@ -181,27 +192,108 @@ final class AppStore: ObservableObject {
         defer { isLoadingArchive = false }
 
         let token = KeychainStore.loadToken()
+        let config = repoConfig
+        let github = self.github
         do {
-            let years = try await github.fetchAvailableYears(token: token, config: repoConfig)
-            var loaded: [Int: YearDocument] = [:]
-            for year in years {
-                if let text = try await github.fetchFileText(
-                    path: "content/\(year).md",
-                    ref: repoConfig.branch,
-                    token: token,
-                    config: repoConfig
-                ) {
-                    loaded[year] = JournalMarkdown.parse(source: text, year: year)
+            let years = try await github.fetchAvailableYears(token: token, config: config)
+            // Fetch every year file in parallel instead of one-by-one.
+            let texts: [Int: String] = try await withThrowingTaskGroup(of: (Int, String?).self) { group in
+                for year in years {
+                    group.addTask {
+                        let text = try await github.fetchFileText(
+                            path: "content/\(year).md",
+                            ref: config.branch,
+                            token: token,
+                            config: config
+                        )
+                        return (year, text)
+                    }
                 }
+                var collected: [Int: String] = [:]
+                for try await (year, text) in group {
+                    if let text { collected[year] = text }
+                }
+                return collected
             }
-            self.availableYears = years
-            self.yearDocuments = loaded
+            applyArchive(years: years, texts: texts)
+            ArchiveSnapshotStore.save(repoKey: config.snapshotKey, years: years, texts: texts)
+            prefetchArchiveThumbnails()
         } catch {
             self.archiveError = error.localizedDescription
             if !silent {
                 showToast(error.localizedDescription, isError: true)
             }
         }
+    }
+
+    private func applyArchive(years: [Int], texts: [Int: String]) {
+        var loaded: [Int: YearDocument] = [:]
+        for (year, text) in texts {
+            loaded[year] = JournalMarkdown.parse(source: text, year: year)
+        }
+        self.availableYears = years
+        self.yearDocuments = loaded
+    }
+
+    private func restoreArchiveSnapshot() {
+        guard let snapshot = ArchiveSnapshotStore.load(repoKey: repoConfig.snapshotKey) else { return }
+        var texts: [Int: String] = [:]
+        for (key, value) in snapshot.texts {
+            if let year = Int(key) { texts[year] = value }
+        }
+        applyArchive(years: snapshot.years, texts: texts)
+    }
+
+    /// Downloads small archive thumbnails in the background so 03 目录 renders instantly next time.
+    private func prefetchArchiveThumbnails() {
+        let site = repoConfig.siteURL
+        let urls: [URL] = allPosts
+            .prefix(Self.archivePrefetchLimit)
+            .compactMap { $0.images.first }
+            .compactMap { URL(string: $0.url, relativeTo: site)?.absoluteURL }
+        guard !urls.isEmpty else { return }
+        prefetchTask?.cancel()
+        prefetchTask = Task.detached(priority: .background) {
+            await RemoteImageCache.shared.prefetch(urls: urls, maxPixelSize: ImageRenditions.archiveThumbnail)
+        }
+    }
+
+    // MARK: - Cache Management
+
+    func refreshCacheUsage() {
+        Task { [weak self] in
+            let size = await Task.detached(priority: .utility) { () -> Int64 in
+                RemoteImageCache.shared.diskUsageBytes()
+                    + ArchiveSnapshotStore.diskUsageBytes()
+                    + Int64(URLCache.shared.currentDiskUsage)
+            }.value
+            self?.cacheUsageBytes = size
+        }
+    }
+
+    /// Releases image thumbnails, the archive snapshot, URL caches and the embedded site's web cache.
+    /// The in-memory archive list and drafts are kept, so nothing visible disappears.
+    func clearCaches() async {
+        guard !isClearingCache else { return }
+        isClearingCache = true
+        defer { isClearingCache = false }
+
+        prefetchTask?.cancel()
+        prefetchTask = nil
+        await RemoteImageCache.shared.clearAll()
+        LocalThumbnailCache.clear()
+        ArchiveSnapshotStore.clear()
+        URLCache.shared.removeAllCachedResponses()
+        let webTypes: Set<String> = [
+            WKWebsiteDataTypeDiskCache,
+            WKWebsiteDataTypeMemoryCache,
+            WKWebsiteDataTypeFetchCache
+        ]
+        await WKWebsiteDataStore.default().removeData(ofTypes: webTypes, modifiedSince: .distantPast)
+
+        cacheUsageBytes = 0
+        refreshCacheUsage()
+        showToast("缓存已释放")
     }
 
     // MARK: - Composer Actions
@@ -227,7 +319,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func addImportedFiles(_ urls: [URL]) {
+    func addImportedFiles(_ urls: [URL]) async {
         let slotsLeft = max(0, 2 - composerPhotos.count)
         guard slotsLeft > 0 else {
             showToast("每篇日志最多 2 张照片", isError: true)
@@ -239,7 +331,7 @@ final class AppStore: ObservableObject {
 
         for url in urls.prefix(slotsLeft) {
             do {
-                let processed = try PhotoProcessor.process(fileURL: url, preserveHEIC: preserveHEIC)
+                let processed = try await PhotoProcessor.process(fileURL: url, preserveHEIC: preserveHEIC)
                 composerPhotos.append(processed)
             } catch {
                 showToast(error.localizedDescription, isError: true)
@@ -247,11 +339,19 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func convertLocalPhotoToJPEG(id: UUID) {
-        guard let idx = composerPhotos.firstIndex(where: { $0.id == id }) else { return }
+    func convertLocalPhotoToWebFormat(id: UUID) async {
+        guard let photo = composerPhotos.first(where: { $0.id == id }) else { return }
+        isProcessingPhotos = true
+        defer { isProcessingPhotos = false }
         do {
-            composerPhotos[idx] = try PhotoProcessor.reprocessToJPEG(photo: composerPhotos[idx])
-            showToast("已转为高画质 JPEG")
+            let converted = try await PhotoProcessor.reprocessForWeb(photo: photo)
+            if let idx = composerPhotos.firstIndex(where: { $0.id == id }) {
+                composerPhotos[idx] = converted
+            }
+            if case .local(let data, let ext, _, _, _) = converted.source {
+                let size = ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
+                showToast("已转为 \(ext.uppercased())（\(size)）")
+            }
         } catch {
             showToast(error.localizedDescription, isError: true)
         }

@@ -53,6 +53,11 @@ struct SettingsSheetView: View {
 
                     // Section 3: Repository Parameters
                     repoSection
+
+                    SwissRule()
+
+                    // Section 4: Local Cache
+                    cacheSection
                 }
                 .padding(28)
             }
@@ -63,6 +68,7 @@ struct SettingsSheetView: View {
             repoInput = store.repoConfig.repo
             branchInput = store.repoConfig.branch
             siteURLInput = store.repoConfig.siteURLString
+            store.refreshCacheUsage()
         }
         .sheet(isPresented: $showQRScanner) {
             QRScannerSheetView { scanned in
@@ -235,6 +241,50 @@ struct SettingsSheetView: View {
                     .foregroundStyle(SwissPalette.inkSoft)
             }
         }
+    }
+
+    private var cacheSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SwissLabel(text: "03 / 本地缓存 · CACHE")
+
+            HStack(alignment: .center, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("已占用 \(formattedCacheSize)")
+                        .font(.system(size: 14, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(SwissPalette.ink)
+                    Text("包含 03 目录图片缩略图、目录索引快照与内嵌网页缓存，不会清除草稿或 GitHub 令牌。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(SwissPalette.inkSoft)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 12)
+
+                Button {
+                    Task { await store.clearCaches() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if store.isClearingCache {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "trash")
+                                .font(.system(size: 12))
+                        }
+                        Text(store.isClearingCache ? "释放中…" : "释放缓存")
+                    }
+                }
+                .buttonStyle(SwissOutlineButtonStyle(accentBorder: true))
+                .disabled(store.isClearingCache)
+            }
+            .padding(14)
+            .background(SwissPalette.paperRaised)
+            .overlay(Rectangle().strokeBorder(SwissPalette.line, lineWidth: 1))
+        }
+    }
+
+    private var formattedCacheSize: String {
+        ByteCountFormatter.string(fromByteCount: store.cacheUsageBytes, countStyle: .file)
     }
 
     private func guideStep(number: String, text: String) -> some View {

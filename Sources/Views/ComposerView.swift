@@ -63,7 +63,7 @@ struct ComposerView: View {
         ) { result in
             switch result {
             case .success(let urls):
-                store.addImportedFiles(urls)
+                Task { await store.addImportedFiles(urls) }
             case .failure(let error):
                 store.showToast("打开文件失败：\(error.localizedDescription)", isError: true)
             }
@@ -234,7 +234,7 @@ struct ComposerView: View {
                         Text("保留 HEIC 原图（HDR）")
                             .font(.system(size: 12.5, weight: .medium))
                             .foregroundStyle(SwissPalette.ink)
-                        Text("关闭则自动压为长边 3200px 高画质 JPEG，全平台兼容")
+                        Text("关闭则自动压为长边 3200px WebP（保持 ≥ 2 MB 画质底线，≤ 2 MB 保留原图）")
                             .font(.system(size: 11))
                             .foregroundStyle(SwissPalette.inkSoft)
                     }
@@ -250,6 +250,7 @@ struct ComposerView: View {
                         index: index,
                         photo: photo,
                         siteURL: store.repoConfig.siteURL,
+                        isProcessing: store.isProcessingPhotos,
                         altBinding: Binding(
                             get: {
                                 store.composerPhotos.first(where: { $0.id == photo.id })?.alt ?? ""
@@ -260,8 +261,8 @@ struct ComposerView: View {
                                 }
                             }
                         ),
-                        onConvertToJPEG: {
-                            store.convertLocalPhotoToJPEG(id: photo.id)
+                        onConvertToWeb: {
+                            Task { await store.convertLocalPhotoToWebFormat(id: photo.id) }
                         },
                         onRemove: {
                             store.removePhoto(id: photo.id)
@@ -276,7 +277,7 @@ struct ComposerView: View {
                             selection: $pickerItems,
                             maxSelectionCount: max(1, 2 - store.composerPhotos.count),
                             matching: .images,
-                            preferredItemEncoding: store.preserveHEIC ? .current : .compatible
+                            preferredItemEncoding: .current
                         ) {
                             HStack(spacing: 8) {
                                 if store.isProcessingPhotos {
@@ -462,8 +463,9 @@ private struct PhotoSlotCard: View {
     let index: Int
     let photo: ComposerPhoto
     let siteURL: URL
+    let isProcessing: Bool
     @Binding var altBinding: String
-    let onConvertToJPEG: () -> Void
+    let onConvertToWeb: () -> Void
     let onRemove: () -> Void
 
     var body: some View {
@@ -505,12 +507,13 @@ private struct PhotoSlotCard: View {
                 Spacer()
 
                 if case .local(_, _, let isHDRHEIC, _, _) = photo.source, isHDRHEIC {
-                    Button("转为 JPEG") {
-                        onConvertToJPEG()
+                    Button("转为 WebP") {
+                        onConvertToWeb()
                     }
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(SwissPalette.accent)
                     .buttonStyle(.plain)
+                    .disabled(isProcessing)
                 }
             }
 
@@ -531,7 +534,11 @@ private struct PhotoSlotCard: View {
     private var thumbnailView: some View {
         switch photo.source {
         case .local(let data, _, _, _, _):
-            if let uiImage = PhotoProcessor.makeThumbnail(from: data, maxPixelSize: 900) {
+            if let uiImage = LocalThumbnailCache.thumbnail(
+                for: photo.id,
+                data: data,
+                maxPixelSize: CGFloat(ImageRenditions.composerCard)
+            ) {
                 Image(uiImage: uiImage)
                     .resizable()
                     .scaledToFill()
@@ -539,12 +546,13 @@ private struct PhotoSlotCard: View {
                 Rectangle().fill(SwissPalette.line)
             }
         case .existing(let remoteURL):
-            if let fullURL = URL(string: remoteURL, relativeTo: siteURL) {
-                AsyncImage(url: fullURL) { phase in
-                    switch phase {
-                    case .success(let img):
-                        img.resizable().scaledToFill()
-                    case .failure:
+            if let fullURL = URL(string: remoteURL, relativeTo: siteURL)?.absoluteURL {
+                CachedRemoteImage(
+                    url: fullURL,
+                    maxPixelSize: ImageRenditions.composerCard,
+                    contentMode: .fill
+                ) { failed in
+                    if failed {
                         VStack(spacing: 6) {
                             Image(systemName: "photo")
                                 .foregroundStyle(SwissPalette.inkSoft)
@@ -552,7 +560,7 @@ private struct PhotoSlotCard: View {
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundStyle(SwissPalette.inkSoft)
                         }
-                    default:
+                    } else {
                         ProgressView()
                     }
                 }
@@ -666,19 +674,23 @@ private struct ComposerPreviewSheet: View {
     private func previewImage(_ photo: ComposerPhoto) -> some View {
         switch photo.source {
         case .local(let data, _, _, _, _):
-            if let img = PhotoProcessor.makeThumbnail(from: data, maxPixelSize: 1200) {
+            if let img = LocalThumbnailCache.thumbnail(
+                for: photo.id,
+                data: data,
+                maxPixelSize: CGFloat(ImageRenditions.preview)
+            ) {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFit()
             }
         case .existing(let remoteURL):
-            if let url = URL(string: remoteURL, relativeTo: siteURL) {
-                AsyncImage(url: url) { phase in
-                    if case .success(let image) = phase {
-                        image.resizable().scaledToFit()
-                    } else {
-                        Rectangle().fill(SwissPalette.paperRaised).frame(height: 180)
-                    }
+            if let url = URL(string: remoteURL, relativeTo: siteURL)?.absoluteURL {
+                CachedRemoteImage(
+                    url: url,
+                    maxPixelSize: ImageRenditions.preview,
+                    contentMode: .fit
+                ) { _ in
+                    Rectangle().fill(SwissPalette.paperRaised).frame(height: 180)
                 }
             }
         }

@@ -80,8 +80,18 @@ final class AppStore: ObservableObject {
             self.themeMode = savedTheme
         }
         if let data = UserDefaults.standard.data(forKey: Self.configKey),
-           let decoded = try? JSONDecoder().decode(RepoConfig.self, from: data) {
-            self.repoConfig = decoded
+           var decoded = try? JSONDecoder().decode(RepoConfig.self, from: data) {
+            let trimmedSite = decoded.siteURLString
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            if trimmedSite == "https://baizhi-angelica.github.io"
+                || trimmedSite == "https://baizhi-angelica.github.io/" {
+                decoded.siteURLString = "https://blog.expn.tech/"
+                self.repoConfig = decoded
+                saveRepoConfig()
+            } else {
+                self.repoConfig = decoded
+            }
         }
 
         self.hasToken = KeychainStore.loadToken() != nil

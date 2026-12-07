@@ -1,6 +1,6 @@
 # Chronik
 
-为 [Baizhi-Angelica.github.io](https://baizhi-angelica.github.io/) 打造的**瑞士国际主义排版风格** iPadOS 26 / iOS 原生摄影时间日志伴侣 App。
+为 [blog.expn.tech](https://blog.expn.tech/) 打造的**瑞士国际主义排版风格** iPadOS 26 / iOS 原生摄影时间日志伴侣 App。
 
 ## 核心功能
 
@@ -10,7 +10,7 @@
   - 原生相册与文件选择器（每篇 0–2 张图、支持互换顺序、独立 `alt` 说明）
   - **HEIC HDR 原图保留开关**（关闭则保持原图分辨率转为 WebP，仅调整压缩质量并保持 2 MB 画质底线；原图 ≤ 2 MB 直接保留）
   - 导语（Lead）与正文（Body）分区编辑、Markdown 快捷栏、排版预览与本地草稿自动保存
-  - 通过 GitHub Git Data API 将图片与 Markdown 改动打包为**单次原子 Commit**，仅触发一次 GitHub Pages 构建
+  - 通过 GitHub Git Data API 将图片与 Markdown 改动打包为**单次原子 Commit**，仅触发一次站点自动构建（Cloudflare Pages）
 - **03 目录（ARCHIVE）**：并行同步各年份日志索引，支持本地索引快照与图片缩略图缓存（秒开不重复拉图），并在设置中提供「释放缓存」按钮；支持搜索、一键载入编辑旧日志与安全删除。
 
 ## 安装与配置

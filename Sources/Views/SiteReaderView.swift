@@ -160,6 +160,9 @@ struct SiteReaderView: View {
         .onChange(of: store.webHomeToken) { _, _ in
             controller.goHome(store.repoConfig.siteURL)
         }
+        .onChange(of: store.repoConfig.siteURL) { _, newURL in
+            controller.goHome(newURL)
+        }
         .onChange(of: store.themeMode) { _, newMode in
             controller.syncTheme(newMode, systemScheme: systemScheme)
         }

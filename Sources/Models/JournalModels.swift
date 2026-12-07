@@ -77,11 +77,11 @@ struct RepoConfig: Codable, Equatable {
     var owner: String = "Baizhi-Angelica"
     var repo: String = "Baizhi-Angelica.github.io"
     var branch: String = "main"
-    var siteURLString: String = "https://baizhi-angelica.github.io/"
+    var siteURLString: String = "https://blog.expn.tech/"
 
     var siteURL: URL {
         URL(string: siteURLString.trimmingCharacters(in: .whitespacesAndNewlines))
-            ?? URL(string: "https://baizhi-angelica.github.io/")!
+            ?? URL(string: "https://blog.expn.tech/")!
     }
 
     var repoDisplayName: String {
